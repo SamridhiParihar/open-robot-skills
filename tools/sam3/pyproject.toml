@@ -50,3 +50,13 @@ override-dependencies = ["numpy>=1.26"]
 # gap workspace's gap-core/ subdir. Drop this block once gap-core is on PyPI.
 [tool.uv.sources]
 graph-as-policy-core = { path = "../../../graph-as-policy/gap-core", editable = true }
+torch = { index = "pytorch-cu128" }
+torchvision = { index = "pytorch-cu128" }
+
+
+# Phoenix's NVIDIA driver supports CUDA 12.x only, so use PyTorch's CUDA 12.8 builds
+# (PyPI's default builds are CUDA 13 and crash on this driver).
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
