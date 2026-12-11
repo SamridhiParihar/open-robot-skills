@@ -1,0 +1,26 @@
+{
+  "skill": "presenting-held-object",
+  "inputs": {},
+  "outputs": {
+    "presented": {"$ref": "present.presented"},
+    "evidence": {"$ref": "present.evidence"}
+  },
+  "nodes": {
+    "present": {
+      "type": "script",
+      "script": "scripts/presenting-held-object/present_held_object.py",
+      "inputs": {"lift_by_m": 0.15, "tolerance_m": 0.03, "hold_steps": 20}
+    },
+    "presented": {"type": "noop"},
+    "failed": {"type": "noop"}
+  },
+  "edges": [["START", "present"], ["presented", "END"], ["failed", "END"]],
+  "conditional_edges": {
+    "present": {
+      "router_field": "route",
+      "mapping": {"presented": "presented", "failed": "failed"}
+    }
+  },
+  "exit": {"router_field": null, "success_values": ["presented"]},
+  "on_error": "failed"
+}

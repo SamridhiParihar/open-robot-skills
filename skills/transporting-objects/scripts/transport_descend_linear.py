@@ -24,12 +24,41 @@ reach.
 
 import logging
 import math
+import os
 from typing import TypedDict
 
 from gap import NodeContext
 from gap_core.types import OrientedBoundingBox, Quaternion, Vec3
 
 logger = logging.getLogger(__name__)
+
+# robot.go_to_pose_cartesian takes FINGERTIP (TCP) targets, but robot.get_ee_pose
+# reports the WRIST (hand link) -- on our Phoenix LIBERO runs ~0.104 m behind
+# the fingertips along the gripper z axis, so every leg looked ~10 cm off and
+# transport ended `blocked`. Set GAP_HAND_TO_TCP_M=0.104 to convert each
+# read-back to fingertips before comparing. Default 0.0 = unchanged upstream
+# behaviour (the repo tests assume read-back == commanded). (exp01, 11 Dec)
+_HAND_TO_TCP_M = float(os.environ.get("GAP_HAND_TO_TCP_M", "0.0"))
+
+
+def _hand_to_tcp(pose: dict) -> dict:
+    """get_ee_pose()["pose"] (wrist) -> fingertip position dict (same keys)."""
+    q, p = pose["rotation"], pose["position"]
+    w, x, y, z = float(q["w"]), float(q["x"]), float(q["y"]), float(q["z"])
+    v = (0.0, 0.0, _HAND_TO_TCP_M)
+    tx = 2.0 * (y * v[2] - z * v[1])
+    ty = 2.0 * (z * v[0] - x * v[2])
+    tz = 2.0 * (x * v[1] - y * v[0])
+    off = (
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    )
+    return {
+        "x": float(p["x"]) + off[0],
+        "y": float(p["y"]) + off[1],
+        "z": float(p["z"]) + off[2],
+    }
 
 
 class Output(TypedDict):
@@ -157,7 +186,7 @@ def _cartesian(ctx: NodeContext, x: float, y: float, z: float, rotation: Quatern
         ctx.tool(
             "robot.execute_trajectory", trajectory=plan["trajectory"], max_steps_per_waypoint=60
         )
-    reached = ctx.tool("robot.get_ee_pose")["pose"]["position"]
+    reached = _hand_to_tcp(ctx.tool("robot.get_ee_pose")["pose"])  # wrist -> fingertips
     error = math.sqrt(
         (float(reached["x"]) - float(x)) ** 2
         + (float(reached["y"]) - float(y)) ** 2
@@ -314,7 +343,7 @@ def run(
     e = container_obb["extent"]
     place_z = float(c["z"]) + float(e["z"]) - float(place_offset)
     current_pose = ctx.tool("robot.get_ee_pose")["pose"]
-    cur = current_pose["position"]
+    cur = _hand_to_tcp(current_pose)  # fingertip frame, like every commanded target
     # Preserve the current grasp orientation throughout lift, transfer, and
     # release; do not add a task-irrelevant yaw over a destination box.
     transport_rotation = current_pose["rotation"]

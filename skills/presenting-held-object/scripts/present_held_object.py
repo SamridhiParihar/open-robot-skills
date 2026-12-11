@@ -1,11 +1,16 @@
 """Lift a held object straight up, hold it still, and confirm the lift.
 
-The script only moves the hand: it reads the current hand pose, asks for a
-straight-line move ``lift_by_m`` higher, reads the pose back, and (once)
-corrects for a constant offset between the frame it commands in and the frame
-the pose is reported in. Then it holds still for a few simulator steps and
-checks the hand did not drift. It returns a ``route`` (``presented`` /
-``failed``) instead of raising, so the graph can route on the verdict.
+Two tools report the hand at two different points:
+
+- ``robot.go_to_pose_cartesian`` takes a target for the FINGERTIPS (the TCP):
+  the connector adds its TCP offset when planning.
+- ``robot.get_ee_pose`` reports the WRIST (the hand link), about 10 cm behind
+  the fingertips along the gripper's own z axis.
+
+So the script converts every wrist reading to fingertips (``_hand_to_tcp``)
+before it commands or compares anything. That keeps "what we asked for" and
+"what we read back" in the same frame. It returns a ``route``
+(``presented`` / ``failed``) instead of raising, so the graph routes on it.
 """
 
 import math
@@ -21,22 +26,39 @@ class Output(TypedDict):
     evidence: str
 
 
-def _xyz(position: dict[str, Any]) -> tuple[float, float, float]:
-    return float(position["x"]), float(position["y"]), float(position["z"])
+Vec = tuple[float, float, float]
 
 
-def _distance(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
+def _rotate(q: dict[str, Any], v: Vec) -> Vec:
+    """Rotate vector ``v`` by quaternion ``q`` (wxyz dict)."""
+    w, x, y, z = float(q["w"]), float(q["x"]), float(q["y"]), float(q["z"])
+    tx = 2.0 * (y * v[2] - z * v[1])
+    ty = 2.0 * (z * v[0] - x * v[2])
+    tz = 2.0 * (x * v[1] - y * v[0])
+    return (
+        v[0] + w * tx + (y * tz - z * ty),
+        v[1] + w * ty + (z * tx - x * tz),
+        v[2] + w * tz + (x * ty - y * tx),
+    )
+
+
+def _hand_to_tcp(position: dict[str, Any], rotation: dict[str, Any], hand_to_tcp_m: float) -> Vec:
+    """Wrist reading -> fingertip point: step ``hand_to_tcp_m`` along the gripper z axis."""
+    offset = _rotate(rotation, (0.0, 0.0, float(hand_to_tcp_m)))
+    return (
+        float(position["x"]) + offset[0],
+        float(position["y"]) + offset[1],
+        float(position["z"]) + offset[2],
+    )
+
+
+def _distance(a: Vec, b: Vec) -> float:
     return math.sqrt(sum((p - q) ** 2 for p, q in zip(a, b)))
 
 
-def _hand(ctx: NodeContext) -> tuple[tuple[float, float, float], Any]:
+def _tcp_now(ctx: NodeContext, hand_to_tcp_m: float) -> tuple[Vec, Any]:
     pose = ctx.tool("robot.get_ee_pose")["pose"]
-    return _xyz(pose["position"]), pose["rotation"]
-
-
-def _move(ctx: NodeContext, xyz: tuple[float, float, float], rotation: Any) -> None:
-    pose = {"position": {"x": xyz[0], "y": xyz[1], "z": xyz[2]}, "rotation": rotation}
-    ctx.tool("robot.go_to_pose_cartesian", pose=pose)
+    return _hand_to_tcp(pose["position"], pose["rotation"], hand_to_tcp_m), pose["rotation"]
 
 
 def _failed(evidence: str, lifted_by_m: float = 0.0) -> Output:
@@ -53,38 +75,24 @@ def run(
     lift_by_m: float = 0.15,
     tolerance_m: float = 0.03,
     hold_steps: int = 20,
-    correct_once: bool = True,
+    hand_to_tcp_m: float = 0.104,
 ) -> Output:
-    start, rotation = _hand(ctx)
+    start, rotation = _tcp_now(ctx, hand_to_tcp_m)
     target = (start[0], start[1], start[2] + float(lift_by_m))
 
+    pose = {"position": {"x": target[0], "y": target[1], "z": target[2]}, "rotation": rotation}
     try:
-        _move(ctx, target, rotation)
+        ctx.tool("robot.go_to_pose_cartesian", pose=pose)
     except Exception as exc:  # noqa: BLE001 - a failed move is a verdict, not a crash
-        return _failed(f"lift move to z={target[2]:.3f} failed: {exc}")
+        return _failed(f"lift move to fingertip z={target[2]:.3f} failed: {exc}")
 
-    reached, _ = _hand(ctx)
+    reached, _ = _tcp_now(ctx, hand_to_tcp_m)
     error = _distance(reached, target)
-    corrected = False
-    if error > float(tolerance_m) and correct_once:
-        # Constant frame offset (e.g. fingertip vs hand): aim off by the error.
-        aim = tuple(t - (r - t) for t, r in zip(target, reached))
-        try:
-            _move(ctx, aim, rotation)
-        except Exception as exc:  # noqa: BLE001
-            return _failed(
-                f"correction move failed after first error {error:.3f} m: {exc}",
-                reached[2] - start[2],
-            )
-        reached, _ = _hand(ctx)
-        error = _distance(reached, target)
-        corrected = True
-
     lifted = reached[2] - start[2]
     if error > float(tolerance_m):
         return _failed(
-            f"hand ended {error:.3f} m from the target (asked z={target[2]:.3f}, "
-            f"reached z={reached[2]:.3f}, corrected={corrected})",
+            f"fingertips ended {error:.3f} m from the target "
+            f"(asked z={target[2]:.3f}, reached z={reached[2]:.3f})",
             lifted,
         )
 
@@ -95,7 +103,7 @@ def run(
                 ctx.tool("sim.step")
         except Exception:  # noqa: BLE001 - no simulator: skip the pause, keep the lift
             held_note = "hold skipped (no sim.step)"
-        after, _ = _hand(ctx)
+        after, _ = _tcp_now(ctx, hand_to_tcp_m)
         drift = _distance(after, reached)
         if drift > float(tolerance_m):
             return _failed(f"hand drifted {drift:.3f} m during the hold", after[2] - start[2])
@@ -105,7 +113,7 @@ def run(
         "presented": True,
         "lifted_by_m": float(lifted),
         "evidence": (
-            f"lifted {lifted:.3f} m to z={reached[2]:.3f} (error {error:.3f} m, "
-            f"corrected={corrected}), {held_note}"
+            f"lifted {lifted:.3f} m to fingertip z={reached[2]:.3f} "
+            f"(error {error:.3f} m), {held_note}"
         ),
     }
