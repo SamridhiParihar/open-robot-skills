@@ -1,0 +1,51 @@
+{
+  "skill": "opening-hinged-door",
+  "inputs": {
+    "target_obb": "OrientedBoundingBox",
+    "target_parent_obb": "OrientedBoundingBox",
+    "target_parent_cloud": "PointCloud"
+  },
+  "nodes": {
+    "open_door": {
+      "type": "script",
+      "script": "scripts/open_hinged_door.py",
+      "inputs": {
+        "handle_obb": {
+          "$ref": "in.target_obb"
+        },
+        "body_obb": {
+          "$ref": "in.target_parent_obb"
+        },
+        "body_cloud": {
+          "$ref": "in.target_parent_cloud"
+        }
+      }
+    }
+  },
+  "edges": [
+    [
+      "START",
+      "open_door"
+    ],
+    [
+      "open_door",
+      "END"
+    ]
+  ],
+  "conditional_edges": {},
+  "outputs": {
+    "door_angle_deg": {
+      "$ref": "open_door.door_angle_deg"
+    },
+    "door_evidence": {
+      "$ref": "open_door.evidence"
+    }
+  },
+  "exit": {
+    "router_field": "route",
+    "success_values": [
+      "opened"
+    ]
+  },
+  "on_error": "failed"
+}

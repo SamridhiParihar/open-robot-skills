@@ -1,0 +1,32 @@
+[project]
+name = "articulation-tool-bundle"
+version = "0.1.0.dev0"
+description = "Hinged-door maths (hinge fit, door angle, push point, safe descent spot) for gap. Runs out-of-process via gap_core.rpc.server."
+readme = "SKILL.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+
+dependencies = [
+  # Tool-server entry point + @tool decorator + types/errors.
+  "graph-as-policy-core",
+  # All the maths is plain numpy.
+  "numpy>=1.24",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+# No code ships in the wheel — the bundle is invoked by path (cwd) via
+# `uv run --project tools/articulation -- python -m gap_core.rpc.server …`,
+# which imports the in-place `tools.py` directly.
+[tool.hatch.build.targets.wheel]
+bypass-selection = true
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+# Same dev-only source override as tools/geometry: resolve gap-core from the
+# side-by-side graph-as-policy checkout until it is published.
+[tool.uv.sources]
+graph-as-policy-core = { path = "../../../graph-as-policy/gap-core", editable = true }
